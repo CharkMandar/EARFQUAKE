@@ -11,7 +11,8 @@ if getattr(sys, "frozen", False):
 
 from obspy import UTCDateTime, read
 from obspy.clients.fdsn import Client
-from obspy.geodetics import locations2degrees
+from obspy.geodetics import locations2degrees, gps2dist_azimuth
+from obspy.clients.fdsn.header import FDSNNoDataException
 from obspy.taup import TauPyModel
 import os
 import json
@@ -22,6 +23,8 @@ from pathlib import Path
 from typing import List, Dict, Any, Optional
 import base64
 import argparse, sys
+import tempfile
+import zipfile
 
 
 # ============================================================================
@@ -30,9 +33,12 @@ import argparse, sys
 
 class SACConfig:
     """Конфигурация для обработки SAC файлов"""
-    DEFAULT_CLIENT = "RESIF"  # FDSN клиент по умолчанию
+    DEFAULT_CLIENT = "IRIS"   # FDSN клиент по умолчанию (IRIS = EarthScope)
     DEFAULT_OUTPUT_DIR = "SAC_PROCESSED"
     DEFAULT_CHANNELS = "BH?"  # Широкополосные сейсмические каналы
+    DEFAULT_NETWORK = "*"     # все сети выбранного центра
+    # Таймаут запросов к FDSN-серверу, секунд (по умолчанию в obspy 120 — мало для больших выборок)
+    CLIENT_TIMEOUT = 300
 
     # Каталоги, где ищем параметры события (по порядку, пока один не ответит)
     EVENT_CLIENTS = ["USGS", "IRIS"]
@@ -55,6 +61,27 @@ class SACConfig:
     UNDEFINED_VALUE = -12345.0
 
 
+# Центры данных сменили имена: пробуем новое, а если версия obspy его не знает, берём старое
+CLIENT_ALIASES = {
+    "IRIS": "EARTHSCOPE",   # IRIS теперь EarthScope
+    "RESIF": "EPOSFR",      # RESIF теперь EPOS-FR (старые веб-сервисы закрываются в 2026)
+}
+
+
+def _make_client(name: str):
+    """FDSN-клиент по имени центра с учётом переименований."""
+    key = (name or "").strip().upper()
+
+    new_name = CLIENT_ALIASES.get(key)
+    if new_name:
+        try:
+            return Client(new_name, timeout=SACConfig.CLIENT_TIMEOUT)
+        except Exception:
+            pass
+
+    return Client(name, timeout=SACConfig.CLIENT_TIMEOUT)
+
+
 # ============================================================================
 # КЛАСС ДЛЯ ЗАГРУЗКИ И ОБРАБОТКИ ДАННЫХ
 # ============================================================================
@@ -70,9 +97,19 @@ class SACDataProcessor:
             client_name: имя FDSN клиента (RESIF, IRIS, etc.)
             output_dir: папка для сохранения результатов
         """
-        self.client = Client(client_name or SACConfig.DEFAULT_CLIENT)
+        self.client_name = client_name or SACConfig.DEFAULT_CLIENT
+        self._client = None
         self.output_dir = Path(output_dir or SACConfig.DEFAULT_OUTPUT_DIR)
         self.output_dir.mkdir(exist_ok=True)
+
+    @property
+    def client(self):
+        """FDSN-клиент создаётся при первом обращении, а не при запуске:
+        для разбора локальных файлов интернет не нужен."""
+        if self._client is None:
+            print(f"    Подключение к центру данных {self.client_name}...")
+            self._client = _make_client(self.client_name)
+        return self._client
 
     # ============================================================================
     # ЭТАП 1: ЗАГРУЗКА ДАННЫХ С FDSN СЕРВЕРА
@@ -102,6 +139,12 @@ class SACDataProcessor:
         t1 = origin + duration_seconds
 
         print(f"    Запрос волновых форм: {t0} ... {t1}")
+        print(f"    Центр данных: {self.client_name}, сети: {network}, "
+              f"каналы: {channel or SACConfig.DEFAULT_CHANNELS}")
+
+        if network in ("*", "", None) and self.client_name.upper() not in ("RESIF",):
+            print("    Внимание: выбраны все сети крупного центра, запрос может быть очень "
+                  "большим и долгим. Если станет слишком долго, укажите сети, например IU,II.")
 
         st = self.client.get_waveforms(
             network=network,
@@ -109,16 +152,15 @@ class SACDataProcessor:
             location=location,
             channel=channel or SACConfig.DEFAULT_CHANNELS,
             starttime=t0,
-            endtime=t1,
-            attach_response=True
+            endtime=t1
         )
 
         print(f"    Получено трасс: {len(st)}")
 
-        # Координаты станций берём из метаданных сервера
-        inventory = None
+        # Метаданные станций с откликами: нужны и для координат, и для снятия отклика
+        # (параметр attach_response в obspy устарел, поэтому запрашиваем отдельно)
+        print("    Запрос откликов и координат станций...")
         try:
-            print("    Запрос координат станций...")
             inventory = self.client.get_stations(
                 network=network,
                 station=station,
@@ -126,10 +168,10 @@ class SACDataProcessor:
                 channel=channel or SACConfig.DEFAULT_CHANNELS,
                 starttime=t0,
                 endtime=t1,
-                level="channel"
+                level="response"
             )
         except Exception as e:
-            print(f"    Не удалось получить координаты станций: {e}")
+            raise RuntimeError(f"Не удалось получить отклики станций: {e}")
 
         return self._process_stream_to_sac(st, event, inventory)
 
@@ -151,7 +193,7 @@ class SACDataProcessor:
         last_error = None
         for name in SACConfig.EVENT_CLIENTS:
             try:
-                catalog = Client(name).get_events(
+                catalog = _make_client(name).get_events(
                     starttime=start,
                     endtime=end,
                     minmagnitude=min_magnitude,
@@ -203,6 +245,9 @@ class SACDataProcessor:
         lat = record.get("station_latitude")
         lon = record.get("station_longitude")
 
+        if event.get("latitude") is None or event.get("longitude") is None:
+            return None
+
         if (lat is None or lon is None
                 or lat == SACConfig.UNDEFINED_VALUE or lon == SACConfig.UNDEFINED_VALUE):
             return None
@@ -216,7 +261,7 @@ class SACDataProcessor:
 
             def first_arrival(phase_group):
                 arrivals = self._taup.get_travel_times(
-                    source_depth_in_km=event["depth_km"],
+                    source_depth_in_km=event.get("depth_km") or 0.0,
                     distance_in_degree=distance_deg,
                     phase_list=[phase_group])
                 if not arrivals:
@@ -285,7 +330,23 @@ class SACDataProcessor:
                 # Удаляем инструментальный отклик
                 # ----------------------------------------------------
 
-                tr.remove_response(output="VEL")
+                if inventory is None:
+                    raise RuntimeError("нет метаданных с откликами")
+
+                # Предфильтр (косинусная трапеция) не даёт деконволюции раздувать шум
+                # на очень низких частотах и у частоты Найквиста. Короткий тейпер (1%),
+                # чтобы не занижать начало записи, где позже оценивается шум.
+                nyquist = tr.stats.sampling_rate / 2.0
+                pre_filt = (0.02, 0.05, 0.8 * nyquist, 0.95 * nyquist)
+
+                tr.remove_response(
+                    inventory=inventory,
+                    output="VEL",
+                    pre_filt=pre_filt,
+                    zero_mean=True,
+                    taper=True,
+                    taper_fraction=0.01
+                )
 
                 # ----------------------------------------------------
                 # Сохраняем координаты станции в SAC
@@ -379,7 +440,9 @@ class SACDataProcessor:
         sac_dir = Path(sac_dir)
         records = []
 
-        sac_files = sorted(p for p in sac_dir.iterdir() if p.suffix.lower() == ".sac")
+        # Ищем во вложенных папках тоже: после распаковки архива файлы часто лежат в подпапках
+        sac_files = sorted(p for p in sac_dir.rglob("*")
+                           if p.is_file() and p.suffix.lower() == ".sac")
 
         if not sac_files:
             print("    SAC файлы не найдены!")
@@ -392,6 +455,10 @@ class SACDataProcessor:
         print(f"    Найдено файлов: {len(sac_files)}")
 
         event = None
+        event_origin = None
+
+        print("    Внимание: единицы амплитуд берутся из самих файлов. Если отклик приборов "
+              "не снят, амплитуды разных станций сравнивать нельзя.")
 
         for sac_file in sac_files:
             try:
@@ -401,9 +468,16 @@ class SACDataProcessor:
                 # Получаем данные события только один раз
                 if event is None:
                     event = self._extract_event_metadata(tr)
+                    if event.get("origin_time"):
+                        event_origin = UTCDateTime(event["origin_time"])
 
                 # Получаем данные конкретной записи
                 record = self._extract_record(tr)
+
+                # Времена вступлений считаем, если в заголовке есть время и положение очага
+                if event_origin is not None:
+                    record["arrivals"] = self._compute_arrivals(
+                        event, event_origin, record, tr.stats.starttime)
 
                 records.append(record)
 
@@ -509,6 +583,14 @@ class SACDataProcessor:
 
         if hasattr(sac, "mag") and sac.mag != SACConfig.UNDEFINED_VALUE:
             event["magnitude"] = sac.mag
+
+        # Время в очаге: опорное время записи + o (секунды)
+        if hasattr(sac, "o") and sac.o != SACConfig.UNDEFINED_VALUE:
+            try:
+                reference_time = trace.stats.starttime - float(getattr(sac, "b", 0.0))
+                event["origin_time"] = str(reference_time + float(sac.o))
+            except Exception:
+                pass
 
         return event
 
@@ -764,7 +846,11 @@ def download_and_process_event(event_time: str,
                                output_dir: str = None,
                                pre_seconds: int = SACConfig.PRE_EVENT_SECONDS,
                                search_minutes: int = SACConfig.EVENT_SEARCH_MINUTES,
-                               min_magnitude: float = SACConfig.EVENT_MIN_MAGNITUDE) -> str:
+                               min_magnitude: float = SACConfig.EVENT_MIN_MAGNITUDE,
+                               client_name: str = None,
+                               network: str = SACConfig.DEFAULT_NETWORK,
+                               channels: str = None,
+                               station: str = "*") -> str:
     """
     Скачивает и обрабатывает данные сейсмического события.
 
@@ -773,12 +859,15 @@ def download_and_process_event(event_time: str,
                     точное время в очаге берётся из каталога
         duration: сколько секунд записи брать ПОСЛЕ события
         output_dir: папка для сохранения результатов
+        client_name: FDSN-центр данных (RESIF, IRIS, GFZ, ...)
+        network: коды сетей через запятую или *
+        channels: маски каналов, например BH? или BH?,HH?
 
     Returns:
         Путь к сжатому JSON-файлу с результатами
     """
 
-    processor = SACDataProcessor(output_dir=output_dir)
+    processor = SACDataProcessor(client_name=client_name, output_dir=output_dir)
 
     # Скачиваем и формируем структуру события
     event_data = processor.download_event_data(
@@ -786,7 +875,10 @@ def download_and_process_event(event_time: str,
         duration_seconds=duration,
         pre_seconds=pre_seconds,
         search_minutes=search_minutes,
-        min_magnitude=min_magnitude
+        min_magnitude=min_magnitude,
+        network=(network or SACConfig.DEFAULT_NETWORK).replace(" ", ""),
+        station=(station or "*").replace(" ", ""),
+        channel=channels
     )
 
     # Сохраняем событие
@@ -802,7 +894,7 @@ def process_existing_sac_files(sac_dir: str, output_dir: str = None) -> str:
     Парсит существующие SAC файлы.
 
     Args:
-        sac_dir: папка с SAC файлами
+        sac_dir: папка с SAC файлами ИЛИ путь к zip-архиву с ними
         output_dir: папка для сохранения результатов
 
     Returns:
@@ -811,8 +903,18 @@ def process_existing_sac_files(sac_dir: str, output_dir: str = None) -> str:
 
     processor = SACDataProcessor(output_dir=output_dir)
 
-    # Парсим SAC-файлы
-    event_data = processor.parse_existing_sac_files(sac_dir)
+    source = Path(sac_dir)
+
+    if source.is_file() and source.suffix.lower() == ".zip":
+        # Архив распаковываем во временную папку, которая удаляется после разбора
+        print(f"[Архив] Распаковка {source.name}...")
+        with tempfile.TemporaryDirectory(prefix="sacfetch_") as tmp:
+            with zipfile.ZipFile(source) as archive:
+                archive.extractall(tmp)
+            event_data = processor.parse_existing_sac_files(tmp)
+    else:
+        # Парсим SAC-файлы из папки
+        event_data = processor.parse_existing_sac_files(sac_dir)
 
     # Сохраняем результат
     if event_data["records"]:
@@ -820,6 +922,384 @@ def process_existing_sac_files(sac_dir: str, output_dir: str = None) -> str:
         return result_file
 
     return ""
+
+
+# ============================================================================
+# ОТЧЁТ О ПОКРЫТИИ ПЛОЩАДКИ: СОБЫТИЯ ПО АЗИМУТУ И СТАНЦИИ В РАДИУСЕ
+# ============================================================================
+# Работает только по метаданным (каталог событий и списки станций),
+# волновые формы не скачивает.
+
+# Приблизительные координаты площадок, при необходимости уточните
+SITE_PRESETS = {
+    "fukushima": ("АЭС Фукусима-1 (Япония)", 37.42, 141.03),
+    "bushehr": ("АЭС Бушер (Иран)", 28.83, 50.89),
+    "el-dabaa": ("АЭС Эль-Дабаа (Египет)", 31.03, 28.47),
+}
+
+# Первые восемь покрывают Европу, Средиземноморье и мир, остальные региональные:
+# Калифорния (NCEDC, SCEDC), Новая Зеландия (GEONET), Тайвань (IESDMC)
+DEFAULT_STATION_CENTERS = ["IRIS", "GFZ", "ORFEUS", "KOERI", "ETH", "INGV", "NOA", "RESIF",
+                           "NCEDC", "SCEDC", "GEONET", "IESDMC"]
+STATION_RADIUS_STEPS_KM = [25, 50, 100, 200, 300]
+
+
+def _parse_rings(text: str):
+    """'100-300:4.5,300-1000:5.5' -> [(100.0, 300.0, 4.5), (300.0, 1000.0, 5.5)]"""
+    rings = []
+    for part in text.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        span, magnitude = part.split(":")
+        rmin, rmax = span.split("-")
+        rings.append((float(rmin), float(rmax), float(magnitude)))
+    if not rings:
+        raise ValueError("Не заданы кольца поиска событий (--rings)")
+    return rings
+
+
+def _sector_index(azimuth: float, n_sectors: int) -> int:
+    """Секторы центрированы на 0, 360/n, ...: для n=4 это С, В, Ю, З."""
+    width = 360.0 / n_sectors
+    return int(((azimuth + width / 2.0) % 360.0) // width)
+
+
+def _sector_label(index: int, n_sectors: int) -> str:
+    if n_sectors == 4:
+        return ["С", "В", "Ю", "З"][index]
+    return f"{index * 360.0 / n_sectors:.0f}°"
+
+
+def _largest_gap(azimuths) -> float:
+    """Наибольший азимутальный разрыв между событиями, градусы.
+    Если он меньше 180, площадка лежит внутри выпуклой оболочки событий."""
+    if len(azimuths) < 3:
+        return 360.0
+    a = sorted(azimuths)
+    gaps = [a[i + 1] - a[i] for i in range(len(a) - 1)]
+    gaps.append(360.0 - a[-1] + a[0])
+    return max(gaps)
+
+
+def _fetch_catalog_events(lat, lon, rings, start, end):
+    events = []
+
+    for ring_number, (rmin, rmax, mmin) in enumerate(rings):
+        print(f"    Кольцо {rmin:.0f}-{rmax:.0f} км, M>={mmin}: запрос каталога...")
+
+        found = None
+        last_error = None
+
+        for name in SACConfig.EVENT_CLIENTS:
+            try:
+                found = _make_client(name).get_events(
+                    latitude=lat,
+                    longitude=lon,
+                    minradius=rmin / SACConfig.KM_PER_DEGREE,
+                    maxradius=rmax / SACConfig.KM_PER_DEGREE,
+                    starttime=start,
+                    endtime=end,
+                    minmagnitude=mmin)
+                break
+            except FDSNNoDataException:
+                found = []
+                break
+            except Exception as e:
+                last_error = e
+
+        if found is None:
+            print(f"        Не удалось получить события: {last_error}")
+            continue
+
+        added = 0
+        for ev in found:
+            origin = ev.preferred_origin() or (ev.origins[0] if ev.origins else None)
+            mag = ev.preferred_magnitude() or (ev.magnitudes[0] if ev.magnitudes else None)
+
+            if origin is None or origin.latitude is None or origin.longitude is None:
+                continue
+
+            distance_m, azimuth, _ = gps2dist_azimuth(lat, lon, origin.latitude, origin.longitude)
+            distance_km = distance_m / 1000.0
+
+            # Кольцо определяем по рассчитанному расстоянию
+            if not (rmin <= distance_km < rmax):
+                continue
+
+            events.append({
+                "time": str(origin.time),
+                "latitude": origin.latitude,
+                "longitude": origin.longitude,
+                "depth_km": (origin.depth or 0.0) / 1000.0,
+                "magnitude": mag.mag if mag is not None else None,
+                "distance_km": distance_km,
+                "azimuth_deg": azimuth,
+                "ring": ring_number
+            })
+            added += 1
+
+        print(f"        Найдено: {added}")
+
+    return events
+
+
+def _fetch_stations(lat, lon, max_radius_km, channels, start, end, centers):
+    """Возвращает {NET.STA: {...}} (с объединением по центрам) и число станций по центрам."""
+    stations = {}
+    per_center = {}
+
+    for name in centers:
+        print(f"    Центр {name}: запрос станций...")
+        try:
+            inv = _make_client(name).get_stations(
+                latitude=lat,
+                longitude=lon,
+                maxradius=max_radius_km / SACConfig.KM_PER_DEGREE,
+                channel=channels,
+                starttime=start,
+                endtime=end,
+                level="channel")
+        except FDSNNoDataException:
+            per_center[name] = 0
+            print("        станций нет")
+            continue
+        except Exception as e:
+            per_center[name] = None
+            print(f"        недоступен: {e}")
+            continue
+
+        count = 0
+        for net in inv:
+            for sta in net:
+                if sta.latitude is None or sta.longitude is None:
+                    continue
+
+                key = f"{net.code}.{sta.code}"
+                entry = stations.setdefault(key, {
+                    "network": net.code,
+                    "station": sta.code,
+                    "latitude": sta.latitude,
+                    "longitude": sta.longitude,
+                    "centers": set(),
+                    "channels": set()
+                })
+                entry["centers"].add(name)
+                count += 1
+
+                for cha in sta.channels:
+                    # Время храним числом: UTCDateTime нельзя класть в множество
+                    # (у него в obspy некорректный __hash__)
+                    entry["channels"].add((
+                        cha.location_code, cha.code,
+                        cha.start_date.timestamp if cha.start_date else None,
+                        cha.end_date.timestamp if cha.end_date else None,
+                        float(cha.sample_rate or 0.0)))
+
+        per_center[name] = count
+        print(f"        станций: {count}")
+
+    for entry in stations.values():
+        distance_m, _, _ = gps2dist_azimuth(lat, lon, entry["latitude"], entry["longitude"])
+        entry["distance_km"] = distance_m / 1000.0
+
+    return stations, per_center
+
+
+def _has_three_components(components) -> bool:
+    return ("Z" in components
+            and bool(components & {"N", "1"})
+            and bool(components & {"E", "2"}))
+
+
+def _station_usable_ever(entry, min_fs: float) -> bool:
+    """Есть ли у станции хотя бы один трёхкомпонентный набор с нужной частотой дискретизации."""
+    groups = {}
+    for loc, code, _, _, fs in entry["channels"]:
+        if fs >= min_fs:
+            groups.setdefault((loc, code[:2]), set()).add(code[2])
+    return any(_has_three_components(c) for c in groups.values())
+
+
+def _station_available_at(entry, t, min_fs: float) -> bool:
+    """Работала ли станция в момент t (число, секунды) тремя компонентами
+    с нужной частотой дискретизации."""
+    groups = {}
+    for loc, code, start, end, fs in entry["channels"]:
+        if fs < min_fs:
+            continue
+        if start is not None and start > t:
+            continue
+        if end is not None and end < t:
+            continue
+        groups.setdefault((loc, code[:2]), set()).add(code[2])
+    return any(_has_three_components(c) for c in groups.values())
+
+
+def _station_period(entry):
+    """Первое начало и последний конец работы каналов станции (секунды) или None,
+    если станция работает до сих пор."""
+    starts = [c[2] for c in entry["channels"] if c[2] is not None]
+    ends = [c[3] for c in entry["channels"]]
+    first = min(starts) if starts else None
+    last = None if (not ends or any(e is None for e in ends)) else max(ends)
+    return first, last
+
+
+def _period_text(entry) -> str:
+    first, last = _station_period(entry)
+    a = UTCDateTime(first).year if first is not None else "?"
+    b = "..." if last is None else UTCDateTime(last).year
+    return f"{a}-{b}"
+
+
+def run_coverage(args) -> str:
+    if args.site:
+        site_name, lat, lon = SITE_PRESETS[args.site]
+    elif args.lat is not None and args.lon is not None:
+        site_name, lat, lon = f"точка {args.lat:.3f}, {args.lon:.3f}", args.lat, args.lon
+    else:
+        raise ValueError("Укажите --site или --lat и --lon")
+
+    rings = _parse_rings(args.rings)
+    start = UTCDateTime(args.start)
+    end = UTCDateTime(args.end) if args.end else UTCDateTime()
+    n_sectors = max(3, args.sectors)
+    centers = [c.strip() for c in args.centers.split(",") if c.strip()]
+    max_radius = max(max(STATION_RADIUS_STEPS_KM), args.station_radius)
+
+    print(f"=== Покрытие площадки: {site_name} ({lat:.4f}, {lon:.4f}) ===")
+    print(f"Период: {start.date} ... {end.date}")
+
+    # ------------------------------------------------------------------
+    print("[1/3] События из каталога")
+    events = _fetch_catalog_events(lat, lon, rings, start, end)
+    print(f"    Всего событий: {len(events)}")
+
+    # ------------------------------------------------------------------
+    print("[2/3] Станции")
+    stations, per_center = _fetch_stations(
+        lat, lon, max_radius, args.channels, start, end, centers)
+
+    near = [s for s in stations.values() if s["distance_km"] <= args.station_radius]
+
+    # Для каждого события считаем, сколько станций из окрестности работало в его момент
+    for ev in events:
+        t = UTCDateTime(ev["time"]).timestamp
+        ev["stations_available"] = sum(
+            1 for st in near if _station_available_at(st, t, args.min_fs))
+        ev["usable"] = ev["stations_available"] >= args.min_stations
+
+    # ------------------------------------------------------------------
+    print("[3/3] Сводка")
+    print("")
+    print(f"СТАНЦИИ (трёхкомпонентные, частота дискретизации не ниже {args.min_fs:g} Гц, "
+          f"каналы {args.channels}):")
+    for radius in STATION_RADIUS_STEPS_KM:
+        n = sum(1 for st in stations.values()
+                if st["distance_km"] <= radius and _station_usable_ever(st, args.min_fs))
+        print(f"    в радиусе {radius:>3} км: {n}")
+    print("    по центрам данных (все станции в радиусе "
+          f"{max_radius:.0f} км, до фильтрации): "
+          + ", ".join(f"{k}={'ошибка' if v is None else v}" for k, v in per_center.items()))
+
+    print("")
+    print(f"СОБЫТИЯ по секторам азимута (секторов: {n_sectors}), "
+          f"подходящие = минимум {args.min_stations} станций в радиусе {args.station_radius:g} км:")
+
+    sector_summary = []
+    for i in range(n_sectors):
+        in_sector = [e for e in events if _sector_index(e["azimuth_deg"], n_sectors) == i]
+        usable = [e for e in in_sector if e["usable"]]
+        best = max(usable, key=lambda e: e["magnitude"] or 0.0) if usable else None
+
+        label = _sector_label(i, n_sectors)
+        line = f"    {label:>4}: всего {len(in_sector):>4}, подходящих {len(usable):>4}"
+        if best:
+            line += (f"; сильнейшее: M{best['magnitude']:.1f}, {best['time'][:10]}, "
+                     f"{best['distance_km']:.0f} км, станций {best['stations_available']}")
+        print(line)
+
+        sector_summary.append({
+            "sector": label,
+            "total": len(in_sector),
+            "usable": len(usable),
+            "best": best
+        })
+
+    print("")
+    print("СОБЫТИЯ по кольцам расстояния (всего / подходящих):")
+    for i, (r0, r1, m0) in enumerate(rings):
+        in_ring = [e for e in events if e["ring"] == i]
+        print(f"    {r0:>5.0f}-{r1:<5.0f} км, M>={m0:g}: {len(in_ring)} / "
+              f"{sum(1 for e in in_ring if e['usable'])}")
+
+    gap_all = _largest_gap([e["azimuth_deg"] for e in events])
+    gap_usable = _largest_gap([e["azimuth_deg"] for e in events if e["usable"]])
+
+    def verdict(gap):
+        return "площадка внутри оболочки событий" if gap < 180.0 else "площадка вне оболочки событий"
+
+    print("")
+    print("АЗИМУТАЛЬНОЕ ПОКРЫТИЕ (наибольший разрыв между событиями):")
+    print(f"    все события:        {gap_all:.0f}° ({verdict(gap_all)})")
+    print(f"    подходящие события: {gap_usable:.0f}° ({verdict(gap_usable)})")
+
+    print("")
+    print(f"БЛИЖАЙШИЕ СТАНЦИИ (радиус {max_radius:.0f} км; пригодна = 3 компоненты "
+          f"и частота не ниже {args.min_fs:g} Гц):")
+    for st in sorted(stations.values(), key=lambda x: x["distance_km"])[:30]:
+        fs_max = max((c[4] for c in st["channels"]), default=0.0)
+        usable_text = "пригодна" if _station_usable_ever(st, args.min_fs) else "не пригодна"
+        print(f"    {st['network']}.{st['station']:<6} {st['distance_km']:>6.1f} км, "
+              f"до {fs_max:g} Гц, {_period_text(st)}, {usable_text}, "
+              f"центры: {','.join(sorted(st['centers']))}")
+    if len(stations) > 30:
+        print(f"    ... и ещё {len(stations) - 30} (полный список в JSON)")
+
+    # ------------------------------------------------------------------
+    out_dir = Path(args.out)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    safe_name = args.site or f"{lat:.2f}_{lon:.2f}"
+    result_path = out_dir / f"coverage_{safe_name}.json"
+
+    def default(o):
+        if isinstance(o, set):
+            return sorted(o)
+        return str(o)
+
+    with open(result_path, "w", encoding="utf-8") as f:
+        json.dump({
+            "site": {"name": site_name, "latitude": lat, "longitude": lon},
+            "parameters": {k: v for k, v in vars(args).items() if k != "mode"},
+            "stations_per_center": per_center,
+            "stations_near": [
+                {k: v for k, v in st.items() if k != "channels"} for st in near
+            ],
+            "stations": [
+                {
+                    "network": st["network"],
+                    "station": st["station"],
+                    "latitude": st["latitude"],
+                    "longitude": st["longitude"],
+                    "distance_km": st["distance_km"],
+                    "centers": sorted(st["centers"]),
+                    "max_sampling_rate": max((c[4] for c in st["channels"]), default=0.0),
+                    "usable": _station_usable_ever(st, args.min_fs),
+                    "first_year": (UTCDateTime(_station_period(st)[0]).year
+                                   if _station_period(st)[0] is not None else None),
+                    "last_year": (UTCDateTime(_station_period(st)[1]).year
+                                  if _station_period(st)[1] is not None else None)
+                }
+                for st in sorted(stations.values(), key=lambda x: x["distance_km"])
+            ],
+            "events": events,
+            "sectors": sector_summary,
+            "largest_gap_all_deg": gap_all,
+            "largest_gap_usable_deg": gap_usable
+        }, f, ensure_ascii=False, indent=2, default=default)
+
+    return str(result_path)
 
 
 def main():
@@ -832,8 +1312,30 @@ def main():
 
     # Режим 1: разобрать папку с готовыми SAC-файлами
     p_dir = sub.add_parser("sac-dir", help="разобрать папку с SAC-файлами")
-    p_dir.add_argument("--dir", required=True, help="папка с .sac файлами")
+    p_dir.add_argument("--dir", required=True,
+                       help="папка с .sac файлами (включая вложенные) или zip-архив")
     p_dir.add_argument("--out", required=True, help="папка для результата")
+
+    # Режим 3: отчёт о покрытии площадки (только метаданные, ничего не скачивает)
+    p_cov = sub.add_parser("coverage", help="события по азимуту и станции вокруг площадки")
+    p_cov.add_argument("--site", choices=sorted(SITE_PRESETS), help="готовая площадка")
+    p_cov.add_argument("--lat", type=float, help="широта площадки")
+    p_cov.add_argument("--lon", type=float, help="долгота площадки")
+    p_cov.add_argument("--rings", default="100-300:4.5,300-1000:5.5,1000-3000:6.5",
+                       help="кольца поиска событий: от-до км:мин.магнитуда, через запятую")
+    p_cov.add_argument("--start", default="2000-01-01", help="начало периода")
+    p_cov.add_argument("--end", default=None, help="конец периода (по умолчанию сегодня)")
+    p_cov.add_argument("--sectors", type=int, default=4, help="число секторов азимута")
+    p_cov.add_argument("--station-radius", type=float, default=100.0,
+                       help="радиус окрестности площадки для станций, км")
+    p_cov.add_argument("--min-stations", type=int, default=3,
+                       help="минимум станций в окрестности для подходящего события")
+    p_cov.add_argument("--min-fs", type=float, default=25.0,
+                       help="минимальная частота дискретизации станции, Гц")
+    p_cov.add_argument("--channels", default="BH?,HH?,EH?,HN?", help="маски каналов")
+    p_cov.add_argument("--centers", default=",".join(DEFAULT_STATION_CENTERS),
+                       help="центры данных для поиска станций, через запятую")
+    p_cov.add_argument("--out", required=True, help="папка для результата")
 
     # Режим 2: скачать событие с FDSN-сервера по времени
     p_dl = sub.add_parser("download", help="скачать событие по времени")
@@ -847,6 +1349,14 @@ def main():
                       help="поиск события в каталоге: ± минут от --time")
     p_dl.add_argument("--min-mag", type=float, default=SACConfig.EVENT_MIN_MAGNITUDE,
                       help="минимальная магнитуда при поиске")
+    p_dl.add_argument("--client", default=SACConfig.DEFAULT_CLIENT,
+                      help="FDSN-центр данных: RESIF, IRIS, GFZ, ORFEUS, ETH, INGV, KOERI, ...")
+    p_dl.add_argument("--network", default=SACConfig.DEFAULT_NETWORK,
+                      help="коды сетей через запятую (например IU,II) или *")
+    p_dl.add_argument("--station", default="*",
+                      help="коды станций через запятую (например DCD,DPD) или *")
+    p_dl.add_argument("--channels", default=SACConfig.DEFAULT_CHANNELS,
+                      help="маски каналов, например BH? или BH?,HH?")
     p_dl.add_argument("--out", required=True, help="папка для результата")
 
     args = parser.parse_args()
@@ -859,12 +1369,18 @@ def main():
     try:
         if args.mode == "sac-dir":
             result = process_existing_sac_files(args.dir, args.out)
+        elif args.mode == "coverage":
+            result = run_coverage(args)
         else:
             result = download_and_process_event(
                 args.time, args.duration, args.out,
                 pre_seconds=args.pre,
                 search_minutes=args.search_minutes,
-                min_magnitude=args.min_mag)
+                min_magnitude=args.min_mag,
+                client_name=args.client,
+                network=args.network,
+                channels=args.channels,
+                station=args.station)
     except Exception as e:
         print(f"Ошибка: {e}", file=sys.stderr)
         sys.exit(1)

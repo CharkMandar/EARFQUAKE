@@ -34,7 +34,12 @@ namespace EARFQUAKE.Models
 
             try
             {
-                jsonData = JsonConvert.DeserializeObject<JsonData>(jsonText);
+                var settings = new JsonSerializerSettings
+                {
+                    DateParseHandling = DateParseHandling.None
+                };
+
+                jsonData = JsonConvert.DeserializeObject<JsonData>(jsonText, settings);
             }
             catch (Exception ex)
             {
@@ -191,6 +196,12 @@ namespace EARFQUAKE.Models
 
         public double PeakAmplitude { get; set; } = 0.0;
 
+        // Времена вступлений в секундах от начала записи (NaN, если неизвестны)
+        public double PArrivalSeconds { get; set; } = double.NaN;
+        public double SArrivalSeconds { get; set; } = double.NaN;
+        public double SurfaceStartSeconds { get; set; } = double.NaN;
+        public double SurfaceEndSeconds { get; set; } = double.NaN;
+
 
         // ====================================================================
         // СОЗДАНИЕ SacFile ИЗ JSON
@@ -337,6 +348,24 @@ namespace EARFQUAKE.Models
                                 sac.DataSample
                             );
                     }
+                }
+            }
+
+            // --------------------------------------------------------
+            // Времена вступлений (если Python-часть их посчитала)
+            // --------------------------------------------------------
+
+            if (jsonDict.TryGetValue("arrivals", out var arrivalsObject) &&
+                arrivalsObject is JObject arrivalsJson)
+            {
+                var arrivals = arrivalsJson.ToObject<Dictionary<string, object>>();
+
+                if (arrivals != null)
+                {
+                    sac.PArrivalSeconds = GetDouble(arrivals, "p_offset_s", double.NaN);
+                    sac.SArrivalSeconds = GetDouble(arrivals, "s_offset_s", double.NaN);
+                    sac.SurfaceStartSeconds = GetDouble(arrivals, "surf_start_offset_s", double.NaN);
+                    sac.SurfaceEndSeconds = GetDouble(arrivals, "surf_end_offset_s", double.NaN);
                 }
             }
 

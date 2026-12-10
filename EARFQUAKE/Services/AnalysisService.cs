@@ -6,9 +6,20 @@ using System.Globalization;
 
 namespace EARFQUAKE.Services
 {
-    public record AnalysisRequest(DateTime TimeUtc, int DurationSeconds, string OutputDir);
+    public record AnalysisRequest(
+    DateTime TimeUtc,
+    int DurationSeconds,
+    string OutputDir,
+    string? DataSource = null,
+    string Networks = "*",
+    string Channels = "BH?",
+    string? LocalPath = null,
+    string? SavedJsonPath = null);   // готовый .json.z: Python не запускается
 
-    public record AnalysisOutput(List<SacFile> Records, List<StationSpectralResult> Results);
+    public record AnalysisOutput(
+    List<SacFile> Records,
+    List<StationSpectralResult> Results,
+    List<SnrResult> Snr);
 
     /// <summary>
     /// Создаёт PythonRunner: sacfetch.exe рядом с программой у пользователя,
@@ -51,18 +62,40 @@ namespace EARFQUAKE.Services
             CancellationToken ct = default)
         {
             Directory.CreateDirectory(request.OutputDir);
+            string json;
 
-            progress?.Report("Скачивание данных, это может занять несколько минут...");
+            if (request.SavedJsonPath != null)
+            {
+                // Готовый результат: Python не запускаем
+                progress?.Report("Открытие сохранённого результата...");
+                json = request.SavedJsonPath;
+            }
+            else
+            {
+                string[] args;
 
-            string json = await _runner.RunAsync(
-                new[]
+                if (request.LocalPath != null)
                 {
-                    "download",
-                    "--time", request.TimeUtc.ToString("yyyy-MM-dd'T'HH:mm:ss", CultureInfo.InvariantCulture),
-                    "--duration", request.DurationSeconds.ToString(CultureInfo.InvariantCulture),
-                    "--out", request.OutputDir
-                },
-                progress, ct);
+                    progress?.Report("Чтение локальных файлов...");
+                    args = new[] { "sac-dir", "--dir", request.LocalPath, "--out", request.OutputDir };
+                }
+                else
+                {
+                    progress?.Report("Скачивание данных, это может занять несколько минут...");
+                    args = new[]
+                    {
+                        "download",
+                        "--time", request.TimeUtc.ToString("yyyy-MM-dd'T'HH:mm:ss", CultureInfo.InvariantCulture),
+                        "--duration", request.DurationSeconds.ToString(CultureInfo.InvariantCulture),
+                        "--client", request.DataSource ?? "IRIS",
+                        "--network", string.IsNullOrWhiteSpace(request.Networks) ? "*" : request.Networks.Trim(),
+                        "--channels", string.IsNullOrWhiteSpace(request.Channels) ? "BH?" : request.Channels.Trim(),
+                        "--out", request.OutputDir
+                    };
+                }
+
+                json = await _runner.RunAsync(args, progress, ct);
+            }
 
             // Всё тяжёлое дальше уходит в пул потоков, чтобы окно не зависало
             return await Task.Run(() =>
@@ -87,8 +120,12 @@ namespace EARFQUAKE.Services
                         progress?.Report($"Спектральный анализ: {i + 1}/{records.Count}");
                 }
 
+                progress?.Report("Оценка отношения сигнал/шум...");
+                var snr = new NoiseSignalAnalyzer().AnalyzeAll(records, ct);
+
                 progress?.Report($"Готово. Проанализировано записей: {results.Count}");
-                return new AnalysisOutput(records, results);
+                return new AnalysisOutput(records, results, snr);
+
             }, ct);
         }
     }
