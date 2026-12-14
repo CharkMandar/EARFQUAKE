@@ -25,6 +25,8 @@ import base64
 import argparse, sys
 import tempfile
 import zipfile
+import csv
+from datetime import datetime as _dt
 
 
 # ============================================================================
@@ -1302,6 +1304,145 @@ def run_coverage(args) -> str:
     return str(result_path)
 
 
+# ============================================================================
+# ПАКЕТНАЯ ЗАГРУЗКА НЕЗАВИСИМЫХ СОБЫТИЙ ВОКРУГ ПЛОЩАДКИ
+# ============================================================================
+# Ищет события в каталоге вокруг точки (кольца расстояния и магнитуды), убирает
+# афтершоки и для каждого события скачивает только нужные станции короткими окнами.
+# Можно прерывать и запускать заново: готовые события пропускаются.
+
+def _parse_iso(text: str):
+    return _dt.fromisoformat(text.replace("Z", "")[:19])
+
+
+def _decluster(events, days: float, az_tol: float):
+    """Из серии (в пределах days суток и az_tol градусов по азимуту)
+    оставляется сильнейшее событие."""
+    picked = []
+    for e in sorted(events, key=lambda e: -(e["magnitude"] or 0.0)):
+        t = _parse_iso(e["time"])
+        same_series = False
+        for p in picked:
+            gap_days = abs((t - _parse_iso(p["time"])).total_seconds()) / 86400.0
+            gap_az = abs(((e["azimuth_deg"] - p["azimuth_deg"] + 180.0) % 360.0) - 180.0)
+            if gap_days <= days and gap_az <= az_tol:
+                same_series = True
+                break
+        if not same_series:
+            picked.append(e)
+    return sorted(picked, key=lambda e: e["time"])
+
+
+def _batch_dir_name(e) -> str:
+    return f'{_parse_iso(e["time"]):%Y%m%d_%H%M}_M{e["magnitude"]:.1f}'
+
+
+def run_batch(args) -> str:
+    if args.year_to < args.year_from:
+        raise ValueError("Год окончания меньше года начала")
+
+    rings = _parse_rings(args.rings)
+    start = UTCDateTime(f"{args.year_from}-01-01")
+    end = min(UTCDateTime(f"{args.year_to + 1}-01-01"), UTCDateTime())
+
+    out_root = Path(args.out)
+    out_root.mkdir(parents=True, exist_ok=True)
+
+    print(f"=== Пакетная загрузка: площадка ({args.lat:.4f}, {args.lon:.4f}), "
+          f"{args.year_from}-{args.year_to} ===")
+    print("[1/2] Поиск событий в каталоге")
+    catalog = [e for e in _fetch_catalog_events(args.lat, args.lon, rings, start, end)
+               if e["magnitude"] is not None]
+    events = _decluster(catalog, args.decluster_days, args.decluster_az)
+
+    if args.max:
+        events = sorted(events, key=lambda e: -e["magnitude"])[: args.max]
+        events.sort(key=lambda e: e["time"])
+
+    print(f"Найдено в каталоге: {len(catalog)}; независимых событий (без афтершоков): {len(events)}")
+    if not events:
+        raise ValueError("По заданным условиям событий не найдено. "
+                         "Проверьте координаты, кольца (км:M) и годы.")
+
+    print(f'{"Папка":<20}{"время UTC":<22}{"M":>5}{"км":>6}{"азимут":>8}{"глуб,км":>9}')
+    for e in events:
+        print(f'{_batch_dir_name(e):<20}{e["time"][:19]:<22}{e["magnitude"]:>5.1f}'
+              f'{e["distance_km"]:>6.0f}{e["azimuth_deg"]:>8.0f}{e["depth_km"]:>9.1f}')
+
+    if args.dry_run:
+        print("\n(Пробный режим: ничего не скачивается)")
+        return str(out_root)
+
+    print("\n[2/2] Загрузка записей")
+    summary = []
+    for number, e in enumerate(events, 1):
+        name = _batch_dir_name(e)
+        event_dir = out_root / name
+        result_file = event_dir / "seismic_event.json.z"
+        nodata_marker = out_root / f"{name}.nodata"
+
+        print(f"\n[{number}/{len(events)}] {name}: M{e['magnitude']:.1f}, "
+              f"{e['distance_km']:.0f} км, азимут {e['azimuth_deg']:.0f}°", flush=True)
+
+        if result_file.exists():
+            print("    уже скачано, пропуск")
+            summary.append((name, e, "пропущено (уже есть)", ""))
+            continue
+
+        if nodata_marker.exists() and not args.retry_failed:
+            print("    раньше не было данных, пропуск")
+            summary.append((name, e, "пропущено (нет данных)", ""))
+            continue
+
+        try:
+            download_and_process_event(
+                e["time"][:19], args.duration, str(event_dir),
+                pre_seconds=args.pre,
+                search_minutes=1,
+                min_magnitude=4.0,
+                client_name=args.client,
+                network=args.network,
+                channels=args.channels,
+                station=args.stations)
+
+            if result_file.exists():
+                print("    готово")
+                summary.append((name, e, "ОК", ""))
+            else:
+                print("    сбой: результат не создан")
+                summary.append((name, e, "сбой", "результат не создан"))
+
+        except FDSNNoDataException:
+            print("    нет данных у выбранных станций за это время")
+            nodata_marker.write_text("no data", encoding="utf-8")
+            summary.append((name, e, "нет данных", ""))
+
+        except Exception as ex:
+            reason = str(ex).strip().replace("\n", " ")[:160]
+            print(f"    сбой: {reason}")
+            summary.append((name, e, "сбой", reason))
+
+        # пустая папка после неудачи только мешает
+        try:
+            if event_dir.exists() and not any(event_dir.iterdir()):
+                event_dir.rmdir()
+        except OSError:
+            pass
+
+    summary_file = out_root / "batch_summary.csv"
+    with open(summary_file, "w", newline="", encoding="utf-8-sig") as f:
+        w = csv.writer(f, delimiter=";")
+        w.writerow(["folder", "time_utc", "magnitude", "distance_km", "azimuth_deg", "status", "note"])
+        for name, e, status, note in summary:
+            w.writerow([name, e["time"][:19], e["magnitude"], f'{e["distance_km"]:.0f}',
+                        f'{e["azimuth_deg"]:.0f}', status, note])
+
+    ok = sum(1 for s_ in summary if s_[2] in ("ОК", "пропущено (уже есть)"))
+    print(f"\nИтог: готово {ok} из {len(summary)}. Сводка: {summary_file}")
+
+    return str(out_root)
+
+
 def main():
     # Русские буквы в консоли и в канале связи с C# должны быть в UTF-8
     sys.stdout.reconfigure(encoding="utf-8")
@@ -1359,6 +1500,31 @@ def main():
                       help="маски каналов, например BH? или BH?,HH?")
     p_dl.add_argument("--out", required=True, help="папка для результата")
 
+    # Режим 4: пакетная загрузка независимых событий вокруг площадки
+    p_b = sub.add_parser("batch", help="скачать независимые события вокруг площадки")
+    p_b.add_argument("--lat", type=float, required=True, help="широта площадки")
+    p_b.add_argument("--lon", type=float, required=True, help="долгота площадки")
+    p_b.add_argument("--rings", default="100-300:4.5,300-500:5.5",
+                     help="кольца поиска событий: от-до км:мин.магнитуда, через запятую")
+    p_b.add_argument("--year-from", type=int, default=2009)
+    p_b.add_argument("--year-to", type=int, default=2025)
+    p_b.add_argument("--decluster-days", type=float, default=3.0,
+                     help="серия афтершоков: в пределах стольких суток")
+    p_b.add_argument("--decluster-az", type=float, default=40.0,
+                     help="серия афтершоков: в пределах стольких градусов по азимуту")
+    p_b.add_argument("--stations", default="*",
+                     help="коды станций через запятую (площадочная и опорные)")
+    p_b.add_argument("--client", default="NCEDC", help="FDSN-центр данных")
+    p_b.add_argument("--network", default="PG", help="коды сетей через запятую")
+    p_b.add_argument("--channels", default="HN?", help="маски каналов")
+    p_b.add_argument("--duration", type=int, default=420, help="секунд записи после события")
+    p_b.add_argument("--pre", type=int, default=300, help="секунд записи до события")
+    p_b.add_argument("--max", type=int, default=0, help="ограничить число событий (0: все)")
+    p_b.add_argument("--retry-failed", action="store_true",
+                     help="повторить события, для которых раньше не было данных")
+    p_b.add_argument("--dry-run", action="store_true", help="только показать список событий")
+    p_b.add_argument("--out", required=True, help="папка, где создаются подпапки событий")
+
     args = parser.parse_args()
 
         # Относительные пути считаем от папки, откуда запустили программу
@@ -1371,6 +1537,8 @@ def main():
             result = process_existing_sac_files(args.dir, args.out)
         elif args.mode == "coverage":
             result = run_coverage(args)
+        elif args.mode == "batch":
+            result = run_batch(args)
         else:
             result = download_and_process_event(
                 args.time, args.duration, args.out,

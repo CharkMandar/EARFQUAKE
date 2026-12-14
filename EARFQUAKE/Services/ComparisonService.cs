@@ -10,11 +10,17 @@ namespace EARFQUAKE.Services
         public string Site { get; set; } = "DCD";
         public List<string> References { get; set; } = new();
         public string ChannelPrefix { get; set; } = "HN";
+
+        /// <summary>
+        /// false: среднее геометрическое отношений E и N (по умолчанию);
+        /// true: отношение полных горизонтальных амплитуд sqrt(E² + N²), не зависящее от ориентации датчиков.
+        /// </summary>
+        public bool UseTotalHorizontal { get; set; }
     }
 
     /// <summary>
     /// Загружает несколько сохранённых событий (seismic_event.json.z) и для каждого считает
-    /// отношения спектров площадочной станции к опорным (горизонтали, среднее геометрическое).
+    /// отношения спектров площадочной станции к опорным (горизонтали).
     /// </summary>
     public class ComparisonService
     {
@@ -121,7 +127,11 @@ namespace EARFQUAKE.Services
                 }
 
                 if (byComponent.TryGetValue('E', out var e) && byComponent.TryGetValue('N', out var n))
-                    ev.Pairs.Add(ratio.CombineGeometricMean(e, n));
+                {
+                    ev.Pairs.Add(settings.UseTotalHorizontal
+                        ? ratio.CombineTotalHorizontal(e, n)
+                        : ratio.CombineGeometricMean(e, n));
+                }
             }
 
             if (ev.Pairs.Count == 0)

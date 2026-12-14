@@ -131,6 +131,50 @@ namespace EARFQUAKE.Analysis
             return new PairRatio { Reference = e.Reference, Component = "GM", Bands = bands };
         }
 
+        /// <summary>
+        /// Полная горизонтальная амплитуда sqrt(A_E² + A_N²) для площадки и опорной станции
+        /// по отдельности, затем их отношение. Не зависит от поворота горизонтальных датчиков
+        /// (в отличие от среднего геометрического отношений E и N).
+        /// Уровни SiteDb/RefDb это 20·lg(A), поэтому квадрат амплитуды равен 10^(дБ/10).
+        /// </summary>
+        public PairRatio CombineTotalHorizontal(PairRatio e, PairRatio n)
+        {
+            var bands = new List<BandRatio>();
+            int count = Math.Min(e.Bands.Count, n.Bands.Count);
+
+            for (int k = 0; k < count; k++)
+            {
+                var a = e.Bands[k];
+                var b = n.Bands[k];
+
+                double site = SumPowerDb(a.SiteDb, b.SiteDb);
+                double refDb = SumPowerDb(a.RefDb, b.RefDb);
+
+                double ratio = double.IsFinite(site) && double.IsFinite(refDb)
+                    ? site - refDb
+                    : double.NaN;
+
+                bands.Add(new BandRatio(
+                    a.Center,
+                    ratio,
+                    site,
+                    refDb,
+                    a.Valid && b.Valid && double.IsFinite(ratio),
+                    Math.Min(a.Bins, b.Bins)));
+            }
+
+            return new PairRatio { Reference = e.Reference, Component = "TH", Bands = bands };
+        }
+
+        // 10·lg( 10^(a/10) + 10^(b/10) ): сумма квадратов амплитуд, заданных в дБ (20·lg A)
+        private static double SumPowerDb(double a, double b)
+        {
+            if (!double.IsFinite(a) || !double.IsFinite(b))
+                return double.NaN;
+
+            return 10.0 * Math.Log10(Math.Pow(10.0, a / 10.0) + Math.Pow(10.0, b / 10.0));
+        }
+
         // ====================================================================
 
         // |X(f)|^2, где X = FFT(сигнал * тейпер) / fs; частоты k * fs / n, k = 0..n/2

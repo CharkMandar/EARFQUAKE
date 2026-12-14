@@ -18,7 +18,6 @@ namespace EARFQUAKE.Services
 
     public record AnalysisOutput(
     List<SacFile> Records,
-    List<StationSpectralResult> Results,
     List<SnrResult> Snr);
 
     /// <summary>
@@ -47,7 +46,7 @@ namespace EARFQUAKE.Services
     }
 
     /// <summary>
-    /// Полный цикл: Python (скачивание) → загрузка JSON → очистка → спектральный анализ.
+    /// Полный цикл для одного события: Python (скачивание) → загрузка JSON → очистка → оценка шума и сигнала.
     /// Форма только вызывает RunAsync и показывает результат.
     /// </summary>
     public class AnalysisService
@@ -105,26 +104,11 @@ namespace EARFQUAKE.Services
                 var records = new SeismicDataCleaner().RemoveDuplicates(loaded).ToList();
                 progress?.Report($"Записей после очистки: {records.Count}");
 
-                var analyzer = new SeismicSpectralAnalyzer();
-                var results = new List<StationSpectralResult>();
-
-                for (int i = 0; i < records.Count; i++)
-                {
-                    ct.ThrowIfCancellationRequested();
-
-                    var r = analyzer.AnalyzeSacFile(records[i]);
-                    if (r != null)
-                        results.Add(r);
-
-                    if ((i + 1) % 10 == 0 || i + 1 == records.Count)
-                        progress?.Report($"Спектральный анализ: {i + 1}/{records.Count}");
-                }
-
                 progress?.Report("Оценка отношения сигнал/шум...");
                 var snr = new NoiseSignalAnalyzer().AnalyzeAll(records, ct);
 
-                progress?.Report($"Готово. Проанализировано записей: {results.Count}");
-                return new AnalysisOutput(records, results, snr);
+                progress?.Report($"Готово. Проанализировано записей: {snr.Count}");
+                return new AnalysisOutput(records, snr);
 
             }, ct);
         }

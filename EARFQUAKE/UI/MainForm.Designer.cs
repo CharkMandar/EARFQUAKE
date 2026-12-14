@@ -42,15 +42,33 @@ namespace EARFQUAKE
             cancelButton = new Button();
             localPathLabel = new Label();
             tabs = new TabControl();
-            plotPage = new TabPage();
-            plot = new ScottPlot.WinForms.FormsPlot();
-            plotTop = new FlowLayoutPanel();
-            labelFeature = new Label();
-            featureBox = new ComboBox();
-            labelChannel = new Label();
-            channelBox = new ComboBox();
-            gridPage = new TabPage();
-            grid = new DataGridView();
+            downloadPage = new TabPage();
+            downloadHintLabel = new Label();
+            downloadTop = new FlowLayoutPanel();
+            labelLat = new Label();
+            batchLatBox = new NumericUpDown();
+            labelLon = new Label();
+            batchLonBox = new NumericUpDown();
+            labelRings = new Label();
+            batchRingsBox = new TextBox();
+            labelYears = new Label();
+            batchYearFromBox = new NumericUpDown();
+            labelYearsDash = new Label();
+            batchYearToBox = new NumericUpDown();
+            labelBatchSource = new Label();
+            batchSourceBox = new ComboBox();
+            labelBatchNetwork = new Label();
+            batchNetworkBox = new TextBox();
+            labelBatchStations = new Label();
+            batchStationsBox = new TextBox();
+            labelBatchChannels = new Label();
+            batchChannelsBox = new TextBox();
+            labelBatchOut = new Label();
+            batchOutBox = new TextBox();
+            batchBrowseButton = new Button();
+            batchFindButton = new Button();
+            batchRunButton = new Button();
+            statusPanel = new Panel();
             snrPage = new TabPage();
             snrSplit = new SplitContainer();
             snrGrid = new DataGridView();
@@ -74,15 +92,19 @@ namespace EARFQUAKE
             sectorsBox = new TextBox();
             compareRunButton = new Button();
             compareCsvButton = new Button();
+            totalHorizontalBox = new CheckBox();
             progressBar = new ProgressBar();
             logBox = new TextBox();
             topPanel.SuspendLayout();
             ((System.ComponentModel.ISupportInitialize)durationBox).BeginInit();
             tabs.SuspendLayout();
-            plotPage.SuspendLayout();
-            plotTop.SuspendLayout();
-            gridPage.SuspendLayout();
-            ((System.ComponentModel.ISupportInitialize)grid).BeginInit();
+            downloadPage.SuspendLayout();
+            downloadTop.SuspendLayout();
+            ((System.ComponentModel.ISupportInitialize)batchLatBox).BeginInit();
+            ((System.ComponentModel.ISupportInitialize)batchLonBox).BeginInit();
+            ((System.ComponentModel.ISupportInitialize)batchYearFromBox).BeginInit();
+            ((System.ComponentModel.ISupportInitialize)batchYearToBox).BeginInit();
+            statusPanel.SuspendLayout();
             snrPage.SuspendLayout();
             ((System.ComponentModel.ISupportInitialize)snrSplit).BeginInit();
             snrSplit.Panel1.SuspendLayout();
@@ -112,7 +134,6 @@ namespace EARFQUAKE
             topPanel.Controls.Add(labelDuration);
             topPanel.Controls.Add(durationBox);
             topPanel.Controls.Add(runButton);
-            topPanel.Controls.Add(cancelButton);
             topPanel.Controls.Add(localPathLabel);
             topPanel.Dock = DockStyle.Top;
             topPanel.Location = new Point(0, 0);
@@ -226,18 +247,18 @@ namespace EARFQUAKE
             runButton.Name = "runButton";
             runButton.Size = new Size(81, 31);
             runButton.TabIndex = 10;
-            runButton.Text = "Вычислить";
+            runButton.Text = "Скачать и проверить";
             runButton.UseVisualStyleBackColor = true;
             runButton.Click += runButton_Click;
             // 
             // cancelButton
             // 
-            cancelButton.AutoSize = true;
+            cancelButton.Dock = DockStyle.Right;
             cancelButton.Enabled = false;
-            cancelButton.Location = new Point(614, 43);
+            cancelButton.Location = new Point(994, 9);
             cancelButton.Name = "cancelButton";
-            cancelButton.Size = new Size(67, 31);
-            cancelButton.TabIndex = 11;
+            cancelButton.Size = new Size(90, 93);
+            cancelButton.TabIndex = 1;
             cancelButton.Text = "Отмена";
             cancelButton.UseVisualStyleBackColor = true;
             cancelButton.Click += cancelButton_Click;
@@ -254,122 +275,25 @@ namespace EARFQUAKE
             // 
             // tabs
             // 
-            tabs.Controls.Add(plotPage);
-            tabs.Controls.Add(gridPage);
-            tabs.Controls.Add(snrPage);
+            tabs.Controls.Add(downloadPage);
             tabs.Controls.Add(comparePage);
+            tabs.Controls.Add(snrPage);
             tabs.Dock = DockStyle.Fill;
-            tabs.Location = new Point(0, 90);
+            tabs.Location = new Point(0, 0);
             tabs.Name = "tabs";
             tabs.SelectedIndex = 0;
             tabs.Size = new Size(1084, 650);
             tabs.TabIndex = 1;
             // 
-            // plotPage
-            // 
-            plotPage.Controls.Add(plot);
-            plotPage.Controls.Add(plotTop);
-            plotPage.Location = new Point(4, 26);
-            plotPage.Name = "plotPage";
-            plotPage.Size = new Size(1076, 620);
-            plotPage.TabIndex = 0;
-            plotPage.Text = "Графики";
-            plotPage.UseVisualStyleBackColor = true;
-            // 
-            // plot
-            // 
-            plot.Dock = DockStyle.Fill;
-            plot.Location = new Point(0, 41);
-            plot.Name = "plot";
-            plot.Size = new Size(1076, 579);
-            plot.TabIndex = 1;
-            // 
-            // plotTop
-            // 
-            plotTop.AutoSize = true;
-            plotTop.Controls.Add(labelFeature);
-            plotTop.Controls.Add(featureBox);
-            plotTop.Controls.Add(labelChannel);
-            plotTop.Controls.Add(channelBox);
-            plotTop.Dock = DockStyle.Top;
-            plotTop.Location = new Point(0, 0);
-            plotTop.Name = "plotTop";
-            plotTop.Padding = new Padding(4, 5, 4, 5);
-            plotTop.Size = new Size(1076, 41);
-            plotTop.TabIndex = 0;
-            // 
-            // labelFeature
-            // 
-            labelFeature.AutoSize = true;
-            labelFeature.Location = new Point(4, 12);
-            labelFeature.Margin = new Padding(0, 7, 4, 0);
-            labelFeature.Name = "labelFeature";
-            labelFeature.Size = new Size(61, 17);
-            labelFeature.TabIndex = 0;
-            labelFeature.Text = "Признак:";
-            // 
-            // featureBox
-            // 
-            featureBox.DropDownStyle = ComboBoxStyle.DropDownList;
-            featureBox.FormattingEnabled = true;
-            featureBox.Location = new Point(72, 8);
-            featureBox.Name = "featureBox";
-            featureBox.Size = new Size(190, 25);
-            featureBox.TabIndex = 1;
-            featureBox.SelectedIndexChanged += featureBox_SelectedIndexChanged;
-            featureBox.Format += featureBox_Format;
-            // 
-            // labelChannel
-            // 
-            labelChannel.AutoSize = true;
-            labelChannel.Location = new Point(277, 12);
-            labelChannel.Margin = new Padding(12, 7, 4, 0);
-            labelChannel.Name = "labelChannel";
-            labelChannel.Size = new Size(84, 17);
-            labelChannel.TabIndex = 2;
-            labelChannel.Text = "Компонента:";
-            // 
-            // channelBox
-            // 
-            channelBox.DropDownStyle = ComboBoxStyle.DropDownList;
-            channelBox.FormattingEnabled = true;
-            channelBox.Items.AddRange(new object[] { "Все" });
-            channelBox.Location = new Point(368, 8);
-            channelBox.Name = "channelBox";
-            channelBox.Size = new Size(90, 25);
-            channelBox.TabIndex = 3;
-            channelBox.SelectedIndexChanged += channelBox_SelectedIndexChanged;
-            // 
-            // gridPage
-            // 
-            gridPage.Controls.Add(grid);
-            gridPage.Location = new Point(4, 26);
-            gridPage.Name = "gridPage";
-            gridPage.Size = new Size(1076, 620);
-            gridPage.TabIndex = 1;
-            gridPage.Text = "Данные";
-            gridPage.UseVisualStyleBackColor = true;
-            // 
-            // grid
-            // 
-            grid.AllowUserToAddRows = false;
-            grid.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.AllCells;
-            grid.ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.AutoSize;
-            grid.Dock = DockStyle.Fill;
-            grid.Location = new Point(0, 0);
-            grid.Name = "grid";
-            grid.ReadOnly = true;
-            grid.Size = new Size(1076, 620);
-            grid.TabIndex = 0;
-            // 
             // snrPage
             // 
             snrPage.Controls.Add(snrSplit);
+            snrPage.Controls.Add(topPanel);
             snrPage.Location = new Point(4, 26);
             snrPage.Name = "snrPage";
             snrPage.Size = new Size(1076, 620);
             snrPage.TabIndex = 2;
-            snrPage.Text = "Шум и сигнал";
+            snrPage.Text = "Просмотр записей";
             snrPage.UseVisualStyleBackColor = true;
             // 
             // snrSplit
@@ -443,6 +367,258 @@ namespace EARFQUAKE
             waveformPlot.Size = new Size(512, 200);
             waveformPlot.TabIndex = 2;
             // 
+            // downloadPage
+            // 
+            downloadPage.Controls.Add(downloadHintLabel);
+            downloadPage.Controls.Add(downloadTop);
+            downloadPage.Location = new Point(4, 26);
+            downloadPage.Name = "downloadPage";
+            downloadPage.Size = new Size(1076, 620);
+            downloadPage.TabIndex = 0;
+            downloadPage.Text = "1. Загрузка по площадке";
+            downloadPage.UseVisualStyleBackColor = true;
+            // 
+            // downloadHintLabel
+            // 
+            downloadHintLabel.Dock = DockStyle.Fill;
+            downloadHintLabel.Location = new Point(0, 120);
+            downloadHintLabel.Name = "downloadHintLabel";
+            downloadHintLabel.Padding = new Padding(10, 12, 10, 8);
+            downloadHintLabel.Size = new Size(1076, 500);
+            downloadHintLabel.TabIndex = 1;
+            downloadHintLabel.Text = "Порядок работы:\n" +
+                "1. «Найти события» покажет в журнале, какие события будут скачаны (ничего не загружает).\n" +
+                "2. «Скачать» загрузит записи станций в выбранную папку, по одной подпапке на событие. " +
+                "Загрузку можно прервать кнопкой «Отмена» и запустить снова: готовые события пропускаются.\n" +
+                "3. По окончании откроется вкладка «Сравнение событий» с уже подставленной папкой и станциями.\n\n" +
+                "Станции: первая в списке площадочная, остальные опорные.\n" +
+                "Кольца: «от-до км:минимальная магнитуда» через запятую; события из серии афтершоков отбрасываются.";
+            // 
+            // downloadTop
+            // 
+            downloadTop.AutoSize = true;
+            downloadTop.Controls.Add(labelLat);
+            downloadTop.Controls.Add(batchLatBox);
+            downloadTop.Controls.Add(labelLon);
+            downloadTop.Controls.Add(batchLonBox);
+            downloadTop.Controls.Add(labelRings);
+            downloadTop.Controls.Add(batchRingsBox);
+            downloadTop.Controls.Add(labelYears);
+            downloadTop.Controls.Add(batchYearFromBox);
+            downloadTop.Controls.Add(labelYearsDash);
+            downloadTop.Controls.Add(batchYearToBox);
+            downloadTop.Controls.Add(labelBatchSource);
+            downloadTop.Controls.Add(batchSourceBox);
+            downloadTop.Controls.Add(labelBatchNetwork);
+            downloadTop.Controls.Add(batchNetworkBox);
+            downloadTop.Controls.Add(labelBatchStations);
+            downloadTop.Controls.Add(batchStationsBox);
+            downloadTop.Controls.Add(labelBatchChannels);
+            downloadTop.Controls.Add(batchChannelsBox);
+            downloadTop.Controls.Add(labelBatchOut);
+            downloadTop.Controls.Add(batchOutBox);
+            downloadTop.Controls.Add(batchBrowseButton);
+            downloadTop.Controls.Add(batchFindButton);
+            downloadTop.Controls.Add(batchRunButton);
+            downloadTop.Dock = DockStyle.Top;
+            downloadTop.Location = new Point(0, 0);
+            downloadTop.Name = "downloadTop";
+            downloadTop.Padding = new Padding(6);
+            downloadTop.Size = new Size(1076, 120);
+            downloadTop.TabIndex = 0;
+            downloadTop.SetFlowBreak(batchYearToBox, true);
+            downloadTop.SetFlowBreak(batchChannelsBox, true);
+            // 
+            // labelLat
+            // 
+            labelLat.AutoSize = true;
+            labelLat.Margin = new Padding(3, 7, 4, 0);
+            labelLat.Name = "labelLat";
+            labelLat.TabIndex = 0;
+            labelLat.Text = "Широта:";
+            // 
+            // batchLatBox
+            // 
+            batchLatBox.DecimalPlaces = 4;
+            batchLatBox.Increment = new decimal(new int[] { 1, 0, 0, 131072 });
+            batchLatBox.Maximum = new decimal(new int[] { 90, 0, 0, 0 });
+            batchLatBox.Minimum = new decimal(new int[] { 90, 0, 0, int.MinValue });
+            batchLatBox.Name = "batchLatBox";
+            batchLatBox.Size = new Size(85, 25);
+            batchLatBox.TabIndex = 1;
+            // 
+            // labelLon
+            // 
+            labelLon.AutoSize = true;
+            labelLon.Margin = new Padding(7, 7, 4, 0);
+            labelLon.Name = "labelLon";
+            labelLon.TabIndex = 2;
+            labelLon.Text = "Долгота:";
+            // 
+            // batchLonBox
+            // 
+            batchLonBox.DecimalPlaces = 4;
+            batchLonBox.Increment = new decimal(new int[] { 1, 0, 0, 131072 });
+            batchLonBox.Maximum = new decimal(new int[] { 180, 0, 0, 0 });
+            batchLonBox.Minimum = new decimal(new int[] { 180, 0, 0, int.MinValue });
+            batchLonBox.Name = "batchLonBox";
+            batchLonBox.Size = new Size(90, 25);
+            batchLonBox.TabIndex = 3;
+            // 
+            // labelRings
+            // 
+            labelRings.AutoSize = true;
+            labelRings.Margin = new Padding(7, 7, 4, 0);
+            labelRings.Name = "labelRings";
+            labelRings.TabIndex = 4;
+            labelRings.Text = "Кольца (км:M):";
+            // 
+            // batchRingsBox
+            // 
+            batchRingsBox.Name = "batchRingsBox";
+            batchRingsBox.Size = new Size(200, 25);
+            batchRingsBox.TabIndex = 5;
+            batchRingsBox.Text = "100-300:4.5,300-500:5.5";
+            // 
+            // labelYears
+            // 
+            labelYears.AutoSize = true;
+            labelYears.Margin = new Padding(7, 7, 4, 0);
+            labelYears.Name = "labelYears";
+            labelYears.TabIndex = 6;
+            labelYears.Text = "Годы:";
+            // 
+            // batchYearFromBox
+            // 
+            batchYearFromBox.Maximum = new decimal(new int[] { 2100, 0, 0, 0 });
+            batchYearFromBox.Minimum = new decimal(new int[] { 1990, 0, 0, 0 });
+            batchYearFromBox.Name = "batchYearFromBox";
+            batchYearFromBox.Size = new Size(65, 25);
+            batchYearFromBox.TabIndex = 7;
+            batchYearFromBox.Value = new decimal(new int[] { 2009, 0, 0, 0 });
+            // 
+            // labelYearsDash
+            // 
+            labelYearsDash.AutoSize = true;
+            labelYearsDash.Margin = new Padding(3, 7, 3, 0);
+            labelYearsDash.Name = "labelYearsDash";
+            labelYearsDash.TabIndex = 8;
+            labelYearsDash.Text = "–";
+            // 
+            // batchYearToBox
+            // 
+            batchYearToBox.Maximum = new decimal(new int[] { 2100, 0, 0, 0 });
+            batchYearToBox.Minimum = new decimal(new int[] { 1990, 0, 0, 0 });
+            batchYearToBox.Name = "batchYearToBox";
+            batchYearToBox.Size = new Size(65, 25);
+            batchYearToBox.TabIndex = 9;
+            batchYearToBox.Value = new decimal(new int[] { 2025, 0, 0, 0 });
+            // 
+            // labelBatchSource
+            // 
+            labelBatchSource.AutoSize = true;
+            labelBatchSource.Margin = new Padding(3, 7, 4, 0);
+            labelBatchSource.Name = "labelBatchSource";
+            labelBatchSource.TabIndex = 10;
+            labelBatchSource.Text = "Центр данных:";
+            // 
+            // batchSourceBox
+            // 
+            batchSourceBox.DropDownStyle = ComboBoxStyle.DropDownList;
+            batchSourceBox.FormattingEnabled = true;
+            batchSourceBox.Name = "batchSourceBox";
+            batchSourceBox.Size = new Size(100, 25);
+            batchSourceBox.TabIndex = 11;
+            // 
+            // labelBatchNetwork
+            // 
+            labelBatchNetwork.AutoSize = true;
+            labelBatchNetwork.Margin = new Padding(7, 7, 4, 0);
+            labelBatchNetwork.Name = "labelBatchNetwork";
+            labelBatchNetwork.TabIndex = 12;
+            labelBatchNetwork.Text = "Сети:";
+            // 
+            // batchNetworkBox
+            // 
+            batchNetworkBox.Name = "batchNetworkBox";
+            batchNetworkBox.Size = new Size(60, 25);
+            batchNetworkBox.TabIndex = 13;
+            batchNetworkBox.Text = "PG";
+            // 
+            // labelBatchStations
+            // 
+            labelBatchStations.AutoSize = true;
+            labelBatchStations.Margin = new Padding(7, 7, 4, 0);
+            labelBatchStations.Name = "labelBatchStations";
+            labelBatchStations.TabIndex = 14;
+            labelBatchStations.Text = "Станции:";
+            // 
+            // batchStationsBox
+            // 
+            batchStationsBox.Name = "batchStationsBox";
+            batchStationsBox.Size = new Size(280, 25);
+            batchStationsBox.TabIndex = 15;
+            batchStationsBox.Text = "DCD,DPD,MLD,VPD,NPD,LSD,CSD,PBD";
+            // 
+            // labelBatchChannels
+            // 
+            labelBatchChannels.AutoSize = true;
+            labelBatchChannels.Margin = new Padding(7, 7, 4, 0);
+            labelBatchChannels.Name = "labelBatchChannels";
+            labelBatchChannels.TabIndex = 16;
+            labelBatchChannels.Text = "Каналы:";
+            // 
+            // batchChannelsBox
+            // 
+            batchChannelsBox.Name = "batchChannelsBox";
+            batchChannelsBox.Size = new Size(70, 25);
+            batchChannelsBox.TabIndex = 17;
+            batchChannelsBox.Text = "HN?";
+            // 
+            // labelBatchOut
+            // 
+            labelBatchOut.AutoSize = true;
+            labelBatchOut.Margin = new Padding(3, 7, 4, 0);
+            labelBatchOut.Name = "labelBatchOut";
+            labelBatchOut.TabIndex = 18;
+            labelBatchOut.Text = "Папка:";
+            // 
+            // batchOutBox
+            // 
+            batchOutBox.Name = "batchOutBox";
+            batchOutBox.Size = new Size(430, 25);
+            batchOutBox.TabIndex = 19;
+            // 
+            // batchBrowseButton
+            // 
+            batchBrowseButton.AutoSize = true;
+            batchBrowseButton.Name = "batchBrowseButton";
+            batchBrowseButton.Size = new Size(75, 31);
+            batchBrowseButton.TabIndex = 20;
+            batchBrowseButton.Text = "Обзор…";
+            batchBrowseButton.UseVisualStyleBackColor = true;
+            batchBrowseButton.Click += batchBrowseButton_Click;
+            // 
+            // batchFindButton
+            // 
+            batchFindButton.AutoSize = true;
+            batchFindButton.Name = "batchFindButton";
+            batchFindButton.Size = new Size(120, 31);
+            batchFindButton.TabIndex = 21;
+            batchFindButton.Text = "Найти события";
+            batchFindButton.UseVisualStyleBackColor = true;
+            batchFindButton.Click += batchFindButton_Click;
+            // 
+            // batchRunButton
+            // 
+            batchRunButton.AutoSize = true;
+            batchRunButton.Name = "batchRunButton";
+            batchRunButton.Size = new Size(90, 31);
+            batchRunButton.TabIndex = 22;
+            batchRunButton.Text = "Скачать";
+            batchRunButton.UseVisualStyleBackColor = true;
+            batchRunButton.Click += batchRunButton_Click;
+            // 
             // comparePage
             // 
             comparePage.Controls.Add(compareSplit);
@@ -451,7 +627,7 @@ namespace EARFQUAKE
             comparePage.Name = "comparePage";
             comparePage.Size = new Size(1076, 620);
             comparePage.TabIndex = 3;
-            comparePage.Text = "Сравнение событий";
+            comparePage.Text = "2. Сравнение событий";
             comparePage.UseVisualStyleBackColor = true;
             // 
             // compareTop
@@ -465,6 +641,7 @@ namespace EARFQUAKE
             compareTop.Controls.Add(refsBox);
             compareTop.Controls.Add(labelSectors);
             compareTop.Controls.Add(sectorsBox);
+            compareTop.Controls.Add(totalHorizontalBox);
             compareTop.Controls.Add(compareRunButton);
             compareTop.Controls.Add(compareCsvButton);
             compareTop.Dock = DockStyle.Top;
@@ -546,7 +723,17 @@ namespace EARFQUAKE
             sectorsBox.Name = "sectorsBox";
             sectorsBox.Size = new Size(220, 25);
             sectorsBox.TabIndex = 7;
-            sectorsBox.Text = "N:335-30,NE:55-85,SE:115-150";
+            sectorsBox.Text = "N:335-30,NE:55-85,SE:110-170";
+            // 
+            // totalHorizontalBox
+            // 
+            totalHorizontalBox.AutoSize = true;
+            totalHorizontalBox.Margin = new Padding(7, 7, 4, 0);
+            totalHorizontalBox.Name = "totalHorizontalBox";
+            totalHorizontalBox.Size = new Size(230, 21);
+            totalHorizontalBox.TabIndex = 10;
+            totalHorizontalBox.Text = "Полные горизонтальные амплитуды";
+            totalHorizontalBox.UseVisualStyleBackColor = true;
             // 
             // compareRunButton
             // 
@@ -626,8 +813,8 @@ namespace EARFQUAKE
             // 
             // progressBar
             // 
-            progressBar.Dock = DockStyle.Bottom;
-            progressBar.Location = new Point(0, 740);
+            progressBar.Dock = DockStyle.Top;
+            progressBar.Location = new Point(0, 0);
             progressBar.Name = "progressBar";
             progressBar.Size = new Size(1084, 9);
             progressBar.Style = ProgressBarStyle.Marquee;
@@ -636,14 +823,25 @@ namespace EARFQUAKE
             // 
             // logBox
             // 
-            logBox.Dock = DockStyle.Bottom;
-            logBox.Location = new Point(0, 749);
+            logBox.Dock = DockStyle.Fill;
+            logBox.Location = new Point(0, 9);
             logBox.Multiline = true;
             logBox.Name = "logBox";
             logBox.ReadOnly = true;
             logBox.ScrollBars = ScrollBars.Vertical;
-            logBox.Size = new Size(1084, 102);
-            logBox.TabIndex = 3;
+            logBox.Size = new Size(994, 93);
+            logBox.TabIndex = 0;
+            // 
+            // statusPanel
+            // 
+            statusPanel.Controls.Add(logBox);
+            statusPanel.Controls.Add(cancelButton);
+            statusPanel.Controls.Add(progressBar);
+            statusPanel.Dock = DockStyle.Bottom;
+            statusPanel.Location = new Point(0, 740);
+            statusPanel.Name = "statusPanel";
+            statusPanel.Size = new Size(1084, 111);
+            statusPanel.TabIndex = 1;
             // 
             // MainForm
             // 
@@ -651,23 +849,25 @@ namespace EARFQUAKE
             AutoScaleMode = AutoScaleMode.Font;
             ClientSize = new Size(1084, 851);
             Controls.Add(tabs);
-            Controls.Add(topPanel);
-            Controls.Add(progressBar);
-            Controls.Add(logBox);
+            Controls.Add(statusPanel);
             Name = "MainForm";
             StartPosition = FormStartPosition.CenterScreen;
-            Text = "Спектральный анализ землетрясений";
+            Text = "EARFQUAKE: влияние площадки на сейсмическое воздействие";
             FormClosing += MainForm_FormClosing;
             topPanel.ResumeLayout(false);
             topPanel.PerformLayout();
             ((System.ComponentModel.ISupportInitialize)durationBox).EndInit();
             tabs.ResumeLayout(false);
-            plotPage.ResumeLayout(false);
-            plotPage.PerformLayout();
-            plotTop.ResumeLayout(false);
-            plotTop.PerformLayout();
-            gridPage.ResumeLayout(false);
-            ((System.ComponentModel.ISupportInitialize)grid).EndInit();
+            downloadPage.ResumeLayout(false);
+            downloadPage.PerformLayout();
+            downloadTop.ResumeLayout(false);
+            downloadTop.PerformLayout();
+            ((System.ComponentModel.ISupportInitialize)batchLatBox).EndInit();
+            ((System.ComponentModel.ISupportInitialize)batchLonBox).EndInit();
+            ((System.ComponentModel.ISupportInitialize)batchYearFromBox).EndInit();
+            ((System.ComponentModel.ISupportInitialize)batchYearToBox).EndInit();
+            statusPanel.ResumeLayout(false);
+            statusPanel.PerformLayout();
             snrPage.ResumeLayout(false);
             snrSplit.Panel1.ResumeLayout(false);
             snrSplit.Panel2.ResumeLayout(false);
@@ -705,15 +905,6 @@ namespace EARFQUAKE
         private System.Windows.Forms.Button cancelButton;
         private System.Windows.Forms.Label localPathLabel;
         private System.Windows.Forms.TabControl tabs;
-        private System.Windows.Forms.TabPage plotPage;
-        private ScottPlot.WinForms.FormsPlot plot;
-        private System.Windows.Forms.FlowLayoutPanel plotTop;
-        private System.Windows.Forms.Label labelFeature;
-        private System.Windows.Forms.ComboBox featureBox;
-        private System.Windows.Forms.Label labelChannel;
-        private System.Windows.Forms.ComboBox channelBox;
-        private System.Windows.Forms.TabPage gridPage;
-        private System.Windows.Forms.DataGridView grid;
         private System.Windows.Forms.TabPage snrPage;
         private System.Windows.Forms.SplitContainer snrSplit;
         private System.Windows.Forms.DataGridView snrGrid;
@@ -737,6 +928,34 @@ namespace EARFQUAKE
         private System.Windows.Forms.TextBox sectorsBox;
         private System.Windows.Forms.Button compareRunButton;
         private System.Windows.Forms.Button compareCsvButton;
+        private System.Windows.Forms.CheckBox totalHorizontalBox;
+        private System.Windows.Forms.TabPage downloadPage;
+        private System.Windows.Forms.Label downloadHintLabel;
+        private System.Windows.Forms.FlowLayoutPanel downloadTop;
+        private System.Windows.Forms.Label labelLat;
+        private System.Windows.Forms.NumericUpDown batchLatBox;
+        private System.Windows.Forms.Label labelLon;
+        private System.Windows.Forms.NumericUpDown batchLonBox;
+        private System.Windows.Forms.Label labelRings;
+        private System.Windows.Forms.TextBox batchRingsBox;
+        private System.Windows.Forms.Label labelYears;
+        private System.Windows.Forms.NumericUpDown batchYearFromBox;
+        private System.Windows.Forms.Label labelYearsDash;
+        private System.Windows.Forms.NumericUpDown batchYearToBox;
+        private System.Windows.Forms.Label labelBatchSource;
+        private System.Windows.Forms.ComboBox batchSourceBox;
+        private System.Windows.Forms.Label labelBatchNetwork;
+        private System.Windows.Forms.TextBox batchNetworkBox;
+        private System.Windows.Forms.Label labelBatchStations;
+        private System.Windows.Forms.TextBox batchStationsBox;
+        private System.Windows.Forms.Label labelBatchChannels;
+        private System.Windows.Forms.TextBox batchChannelsBox;
+        private System.Windows.Forms.Label labelBatchOut;
+        private System.Windows.Forms.TextBox batchOutBox;
+        private System.Windows.Forms.Button batchBrowseButton;
+        private System.Windows.Forms.Button batchFindButton;
+        private System.Windows.Forms.Button batchRunButton;
+        private System.Windows.Forms.Panel statusPanel;
         private System.Windows.Forms.ProgressBar progressBar;
         private System.Windows.Forms.TextBox logBox;
     }

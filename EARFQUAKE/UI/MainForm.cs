@@ -2,16 +2,15 @@ using EARFQUAKE.Analysis;
 using EARFQUAKE.Models;
 using EARFQUAKE.Services;
 using EARFQUAKE.Visualization;
-using static System.Windows.Forms.VisualStyles.VisualStyleElement.ScrollBar;
-// Если какого-то из этих пространств имён у тебя нет (папки назвал иначе),
-// удали строку или поправь её под свои namespace.
 
 namespace EARFQUAKE
 {
     /// <summary>
     /// Главное окно: здесь только логика. Внешний вид правится в Конструкторе
-    /// (MainForm.Designer.cs). Вычисления делает AnalysisService,
-    /// графики строят SpectralPlotBuilder и SnrPlotBuilder.
+    /// (MainForm.Designer.cs). Три вкладки:
+    ///   1. Загрузка по площадке: BatchDownloadService (Python-команда batch);
+    ///   2. Сравнение событий: ComparisonService и ComparisonStatistics;
+    ///   3. Просмотр записей одного события: AnalysisService (шум и сигнал).
     /// </summary>
     public partial class MainForm : Form
     {
@@ -29,11 +28,10 @@ namespace EARFQUAKE
         // Вкладка «Сравнение событий»
         private List<string> _compareFiles = new();
         private List<EventComparison> _compareEvents = new();
+        private string _compareChannelPrefix = "HN";
 
         private CancellationTokenSource? _cts;
-        private List<StationSpectralResult> _results = new();
         private List<SnrResult> _snrRows = new();
-        private bool _updatingChannels;
 
         private string? _localPath;        // папка или zip с SAC
         private string? _savedPath;        // сохранённый .json.z
@@ -44,12 +42,6 @@ namespace EARFQUAKE
         {
             InitializeComponent();
 
-            // Список признаков берём из enum, чтобы не дублировать его в Конструкторе
-            foreach (SpectralFeature f in Enum.GetValues<SpectralFeature>())
-                featureBox.Items.Add(f);
-            featureBox.SelectedIndex = 0;
-            channelBox.SelectedIndex = 0;
-
             sourceBox.Items.AddRange(new object[]
             {
                 "IRIS", "NCEDC", "SCEDC", "GFZ", "ORFEUS", "ETH", "INGV", "KOERI", "NOA", "EPOSFR",
@@ -58,6 +50,18 @@ namespace EARFQUAKE
             sourceBox.SelectedIndex = 0;   // сработает обработчик и подставит сети для IRIS
 
             snrGrid.CellFormatting += snrGrid_CellFormatting;
+
+            // Вкладка загрузки: Диабло-Каньон по умолчанию
+            batchSourceBox.Items.AddRange(new object[]
+            {
+                "NCEDC", "SCEDC", "IRIS", "GFZ", "ORFEUS", "ETH", "INGV", "KOERI", "NOA", "EPOSFR"
+            });
+            batchSourceBox.SelectedIndex = 0;
+            batchLatBox.Value = 35.21m;
+            batchLonBox.Value = -120.85m;
+            batchOutBox.Text = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "EARFQUAKE", "events");
         }
 
         // ====================================================================
@@ -69,20 +73,6 @@ namespace EARFQUAKE
         private void cancelButton_Click(object? sender, EventArgs e) => _cts?.Cancel();
 
         private void MainForm_FormClosing(object? sender, FormClosingEventArgs e) => _cts?.Cancel();
-
-        private void featureBox_Format(object? sender, ListControlConvertEventArgs e)
-        {
-            if (e.ListItem is SpectralFeature f)
-                e.Value = SpectralPlotBuilder.DisplayName(f);
-        }
-
-        private void featureBox_SelectedIndexChanged(object? sender, EventArgs e) => RedrawPlot();
-
-        private void channelBox_SelectedIndexChanged(object? sender, EventArgs e)
-        {
-            if (!_updatingChannels)
-                RedrawPlot();
-        }
 
         // Цвет строки по доле пригодных частот: зелёный, жёлтый, красный; серый для неоценённых.
         // Задаётся при отрисовке, поэтому не теряется, если вкладка в момент загрузки была скрыта.
@@ -258,16 +248,12 @@ namespace EARFQUAKE
 
                 var output = await service.RunAsync(request, progress, _cts.Token);
 
-                _results = output.Results;
                 _snrRows = output.Snr
                     .OrderBy(r => r.Record.DistanceKm)
                     .ThenBy(r => r.Id)
                     .ToList();
 
-                FillChannels();
-                FillGrid();
                 FillSnrGrid();
-                RedrawPlot();
             }
             catch (OperationCanceledException)
             {
@@ -289,6 +275,11 @@ namespace EARFQUAKE
         private void SetBusy(bool busy)
         {
             runButton.Enabled = !busy;
+            batchFindButton.Enabled = !busy;
+            batchRunButton.Enabled = !busy;
+            batchBrowseButton.Enabled = !busy;
+            compareFolderButton.Enabled = !busy;
+            compareRunButton.Enabled = !busy && _compareFiles.Count > 0;
             cancelButton.Enabled = busy;
             sourceBox.Enabled = !busy;
             progressBar.Visible = busy;
@@ -297,55 +288,112 @@ namespace EARFQUAKE
 
         private void AppendLog(string line) => logBox.AppendText(line + Environment.NewLine);
 
-        private void FillChannels()
+        private static List<string> SplitList(string text) =>
+            text.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList();
+
+        // ====================================================================
+        // Вкладка «Загрузка по площадке»
+        // ====================================================================
+
+        private void batchBrowseButton_Click(object? sender, EventArgs e)
         {
-            _updatingChannels = true;
-            channelBox.Items.Clear();
-            channelBox.Items.Add("Все");
-            foreach (var ch in _results.Select(r => r.Channel).Where(c => !string.IsNullOrEmpty(c)).Distinct().OrderBy(c => c))
-                channelBox.Items.Add(ch);
-
-            // По умолчанию вертикальная компонента, как в консольной версии
-            int bhz = channelBox.Items.IndexOf("BHZ");
-            channelBox.SelectedIndex = bhz >= 0 ? bhz : 0;
-            _updatingChannels = false;
-        }
-
-        private void RedrawPlot()
-        {
-            if (featureBox.SelectedItem is not SpectralFeature feature)
-                return;
-
-            string? channel = channelBox.SelectedIndex <= 0 ? null : channelBox.SelectedItem as string;
-            var plt = SpectralPlotBuilder.BuildVsDistance(_results, feature, channel);
-
-            plot.Reset(plt);
-            plot.Refresh();
-        }
-
-        private void FillGrid()
-        {
-            grid.DataSource = _results
-                .OrderBy(r => r.DistanceKm)
-                .Select(r => new
-                {
-                    r.Network,
-                    r.Station,
-                    r.Channel,
-                    DistanceKm = r.DistanceKm,
-                    DominantHz = r.Features.DominantFrequency,
-                    CentroidHz = r.Features.SpectralCentroid,
-                    BandwidthHz = r.Features.SpectralBandwidth,
-                    Energy = r.Features.SpectralEnergy
-                })
-                .ToList();
-
-            foreach (DataGridViewColumn col in grid.Columns)
+            using var dlg = new FolderBrowserDialog
             {
-                col.DefaultCellStyle.Format = col.Name == "Energy" ? "E3"
-                    : col.Name == "DistanceKm" ? "F0"
-                    : col.ValueType == typeof(double) ? "F3" : "";
+                Description = "Папка для скачанных событий (в ней создаются подпапки событий)",
+                UseDescriptionForTitle = true,
+                SelectedPath = batchOutBox.Text
+            };
+
+            if (dlg.ShowDialog(this) == DialogResult.OK)
+                batchOutBox.Text = dlg.SelectedPath;
+        }
+
+        private async void batchFindButton_Click(object? sender, EventArgs e) => await RunBatchAsync(dryRun: true);
+
+        private async void batchRunButton_Click(object? sender, EventArgs e) => await RunBatchAsync(dryRun: false);
+
+        private async Task RunBatchAsync(bool dryRun)
+        {
+            string outDir = batchOutBox.Text.Trim();
+            string stations = string.Join(",", SplitList(batchStationsBox.Text));
+
+            if (outDir.Length == 0 || stations.Length == 0)
+            {
+                MessageBox.Show(this, "Укажите папку и список станций.", "Загрузка",
+                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
             }
+
+            _cts = new CancellationTokenSource();
+            SetBusy(true);
+            logBox.Clear();
+
+            var progress = new Progress<string>(AppendLog);
+
+            try
+            {
+                var request = new BatchRequest(
+                    (double)batchLatBox.Value,
+                    (double)batchLonBox.Value,
+                    batchRingsBox.Text.Trim(),
+                    (int)batchYearFromBox.Value,
+                    (int)batchYearToBox.Value,
+                    batchSourceBox.SelectedItem as string ?? "NCEDC",
+                    batchNetworkBox.Text.Trim(),
+                    stations,
+                    batchChannelsBox.Text.Trim(),
+                    outDir,
+                    dryRun);
+
+                var service = new BatchDownloadService(RunnerFactory.Create());
+                string folder = await service.RunAsync(request, progress, _cts.Token);
+
+                if (dryRun)
+                {
+                    AppendLog("Это только список. Для загрузки нажмите «Скачать».");
+                }
+                else
+                {
+                    LoadCompareFolder(folder);
+                    ApplyBatchSettingsToCompare(stations);
+                    AppendLog($"Загрузка завершена. Событий в папке: {_compareFiles.Count}.");
+
+                    if (_compareFiles.Count > 0)
+                        tabs.SelectedTab = comparePage;
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                AppendLog("Отменено. Уже скачанные события сохранены, повторный запуск продолжит с того же места.");
+            }
+            catch (Exception ex)
+            {
+                AppendLog("Ошибка: " + ex.Message);
+                MessageBox.Show(ex.Message, "Ошибка", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+            finally
+            {
+                SetBusy(false);
+                _cts?.Dispose();
+                _cts = null;
+            }
+        }
+
+        /// <summary>Первая станция списка площадочная, остальные опорные; префикс канала по первой маске.</summary>
+        private void ApplyBatchSettingsToCompare(string stations)
+        {
+            var list = SplitList(stations);
+
+            if (list.Count >= 2)
+            {
+                siteBox.Text = list[0];
+                refsBox.Text = string.Join(",", list.Skip(1));
+            }
+
+            string mask = SplitList(batchChannelsBox.Text).FirstOrDefault() ?? "";
+
+            if (mask.Length >= 2)
+                _compareChannelPrefix = mask.Substring(0, 2);
         }
 
         // ====================================================================
@@ -366,12 +414,17 @@ namespace EARFQUAKE
             if (dlg.ShowDialog(this) != DialogResult.OK)
                 return;
 
+            LoadCompareFolder(dlg.SelectedPath);
+        }
+
+        private void LoadCompareFolder(string path)
+        {
             _compareFiles = Directory
-                .EnumerateFiles(dlg.SelectedPath, "seismic_event.json.z", SearchOption.AllDirectories)
+                .EnumerateFiles(path, "seismic_event.json.z", SearchOption.AllDirectories)
                 .OrderBy(f => f)
                 .ToList();
 
-            compareFolderLabel.Text = $"{dlg.SelectedPath}  (событий: {_compareFiles.Count})";
+            compareFolderLabel.Text = $"{path}  (событий: {_compareFiles.Count})";
             compareRunButton.Enabled = _compareFiles.Count > 0;
         }
 
@@ -387,7 +440,7 @@ namespace EARFQUAKE
             }
             catch (Exception ex)
             {
-                MessageBox.Show("Не удалось разобрать сектора (пример: N:335-30,NE:55-85): " + ex.Message,
+                MessageBox.Show("Не удалось разобрать сектора (пример: N:335-30,NE:55-85,SE:110-170): " + ex.Message,
                     "Ошибка", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
@@ -395,15 +448,13 @@ namespace EARFQUAKE
             var settings = new ComparisonSettings
             {
                 Site = siteBox.Text.Trim(),
-                References = refsBox.Text
-                    .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-                    .ToList()
+                References = SplitList(refsBox.Text),
+                ChannelPrefix = _compareChannelPrefix,
+                UseTotalHorizontal = totalHorizontalBox.Checked
             };
 
             _cts = new CancellationTokenSource();
-            compareRunButton.Enabled = false;
-            cancelButton.Enabled = true;
-            progressBar.Visible = true;
+            SetBusy(true);
             logBox.Clear();
 
             try
@@ -438,9 +489,7 @@ namespace EARFQUAKE
             }
             finally
             {
-                compareRunButton.Enabled = _compareFiles.Count > 0;
-                cancelButton.Enabled = false;
-                progressBar.Visible = false;
+                SetBusy(false);
                 _cts?.Dispose();
                 _cts = null;
             }
@@ -500,7 +549,7 @@ namespace EARFQUAKE
         }
 
         // ====================================================================
-        // Вкладка «Шум и сигнал»
+        // Вкладка «Просмотр записей»
         // ====================================================================
 
         private void FillSnrGrid()
